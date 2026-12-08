@@ -268,7 +268,8 @@ object PoolGeometry {
 
             val t = when {
                 t1 > EPS -> t1
-                t2 > EPS -> t2
+                // Allow near-grazing start, reject already-overlapping ghost/cue positions
+                t1 > -combinedRadius * 0.25f && t2 > EPS -> t2
                 else -> Float.POSITIVE_INFINITY
             }
 

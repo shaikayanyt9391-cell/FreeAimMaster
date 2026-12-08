@@ -216,7 +216,7 @@ class OverlayAimView(context: Context) : View(context) {
             detectedBounds = getCurrentBounds()
         }
 
-        if (cue != null) {
+        if (cue != null && confidence >= 0.5f) {
             val cur = detectedCue
             if (cur == null || cur.distanceTo(cue) < bounds.ballRadius * 2.5f) {
                 val smoothed = cur?.let {

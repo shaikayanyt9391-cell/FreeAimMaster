@@ -9,6 +9,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class ScreenDetectionResult(
     val bounds: TableBounds,
@@ -20,10 +21,10 @@ data class ScreenDetectionResult(
 
 /**
  * Fast real-game screen analyzer tuned for 480..640px downscaled pool frames:
- * - Contiguous-span felt rectangle detection (ignores HUD / avatars outside table)
- * - Warm-ivory & spin-dot cue-ball detection + striped-ball disambiguation
- * - Forward white aim-line vs backward warm/wood cue-stick shaft scoring (prevents 180-deg flip)
- * - Cue-stick corridor exclusion + watermark/pocket filtering in object-ball detection
+ * - Contiguous-span felt rectangle detection
+ * - Normalized RGB chroma watermark & shadow filtering (ignores center logos & bevels)
+ * - Hollow ghost-circle rejection so real target balls touching the ghost ring are always hit
+ * - Sub-pixel white-line centroid refinement for exact angle lock along in-game guidelines
  */
 object ScreenAnalyzer {
 
@@ -56,8 +57,9 @@ object ScreenAnalyzer {
             }
         }
 
-        if (bestCue == null) {
-            bestCue = cueCandidates.firstOrNull()
+        // Only refine & extract balls when an active aiming line/stick was confidently found
+        if (bestCue != null && bestDir != null) {
+            bestDir = refineAimLineCentroid(pixels, w, h, bounds, bestCue, bestDir, feltR, feltG, feltB)
         }
 
         val objectBalls = detectObjectBalls(pixels, w, h, bounds, feltR, feltG, feltB, bestCue, bestDir)
@@ -65,13 +67,12 @@ object ScreenAnalyzer {
         if (bestCue != null && bestDir != null) {
             val refined = detectAimDirectionWithScore(pixels, w, h, bounds, bestCue, objectBalls, feltR, feltG, feltB)
             if (refined != null) {
-                bestDir = refined.first
+                bestDir = refineAimLineCentroid(pixels, w, h, bounds, bestCue, refined.first, feltR, feltG, feltB)
             }
         }
 
         val confidence = when {
             bestCue != null && bestDir != null -> (bestAimScore / 45f).coerceIn(0.6f, 1.0f)
-            bestCue != null -> 0.35f
             else -> 0.1f
         }
 
@@ -145,11 +146,58 @@ object ScreenAnalyzer {
         return abs(r - fR) + abs(g - fG) + abs(b - fB) < 84
     }
 
+    /**
+     * Filters out felt, subtle table watermarks, and rail shadows by comparing normalized
+     * RGB chroma ratios (watermarks & shadows share the felt hue; real balls & solid 8-ball do not).
+     */
     private fun isFeltOrWatermark(c: Int, fR: Int, fG: Int, fB: Int): Boolean {
         val r = (c ushr 16) and 0xFF
         val g = (c ushr 8) and 0xFF
         val b = c and 0xFF
-        return abs(r - fR) + abs(g - fG) + abs(b - fB) < 105
+        if (abs(r - fR) + abs(g - fG) + abs(b - fB) < 105) return true
+        val sum = r + g + b
+        if (sum < 115) return false // Preserve solid black 8-ball
+        val fSum = max(1, fR + fG + fB).toFloat()
+        val sF = sum.toFloat()
+        val chromaDiff = abs(r / sF - fR / fSum) + abs(g / sF - fG / fSum) + abs(b / sF - fB / fSum)
+        return chromaDiff < 0.19f
+    }
+
+    private fun isCueWhite(c: Int): Boolean {
+        val r = (c ushr 16) and 0xFF
+        val g = (c ushr 8) and 0xFF
+        val b = c and 0xFF
+        val minC = min(r, min(g, b))
+        val maxC = max(r, max(g, b))
+        return r >= 165 && minC >= 145 && (r + g + b) >= 510 && (maxC - minC) <= 72
+    }
+
+    private fun isAimLineWhite(c: Int, fR: Int, fG: Int, fB: Int): Boolean {
+        val r = (c ushr 16) and 0xFF
+        val g = (c ushr 8) and 0xFF
+        val b = c and 0xFF
+        val sum = r + g + b
+        if (sum < 500) return false
+        val feltSum = fR + fG + fB
+        if (sum < feltSum + 60) return false
+        if ((r - b) > 40 && (r - g) > 12) return false
+
+        val distWhite = (255 - r) + (255 - g) + (255 - b)
+        val feltDistWhite = (255 - fR) + (255 - fG) + (255 - fB)
+        return distWhite < feltDistWhite * 0.72f || isCueWhite(c)
+    }
+
+    private fun isVividOrBlackBallPixel(c: Int, fR: Int, fG: Int, fB: Int): Boolean {
+        if (isFeltOrWatermark(c, fR, fG, fB) || isCueWhite(c) || isAimLineWhite(c, fR, fG, fB)) {
+            return false
+        }
+        val r = (c ushr 16) and 0xFF
+        val g = (c ushr 8) and 0xFF
+        val b = c and 0xFF
+        val sum = r + g + b
+        val maxC = max(r, max(g, b))
+        val minC = min(r, min(g, b))
+        return sum < 105 || (maxC - minC) >= 24
     }
 
     private fun detectTableBounds(
@@ -223,34 +271,6 @@ object ScreenAnalyzer {
         return if (bestStart >= 0) Pair(bestStart, bestEnd) else null
     }
 
-    private fun isCueWhite(c: Int): Boolean {
-        val r = (c ushr 16) and 0xFF
-        val g = (c ushr 8) and 0xFF
-        val b = c and 0xFF
-        val minC = min(r, min(g, b))
-        val maxC = max(r, max(g, b))
-        return r >= 165 && minC >= 145 && (r + g + b) >= 510 && (maxC - minC) <= 72
-    }
-
-    /**
-     * Detects white and GPU-blended aiming-line pixels over felt while rejecting both
-     * warm gold/orange cue-stick inlays and our cyan/blue/gold/green overlay lines.
-     */
-    private fun isAimLineWhite(c: Int, fR: Int, fG: Int, fB: Int): Boolean {
-        val r = (c ushr 16) and 0xFF
-        val g = (c ushr 8) and 0xFF
-        val b = c and 0xFF
-        val sum = r + g + b
-        if (sum < 500) return false
-        val feltSum = fR + fG + fB
-        if (sum < feltSum + 60) return false
-        if ((r - b) > 40 && (r - g) > 12) return false
-
-        val distWhite = (255 - r) + (255 - g) + (255 - b)
-        val feltDistWhite = (255 - fR) + (255 - fG) + (255 - fB)
-        return distWhite < feltDistWhite * 0.72f || isCueWhite(c)
-    }
-
     private fun detectCueBallCandidates(
         pixels: IntArray,
         w: Int,
@@ -274,7 +294,6 @@ object ScreenAnalyzer {
 
         for (cy in yMin..yMax step stride) {
             for (cx in xMin..xMax step stride) {
-                // 8-point ring check rejects 1D white aiming lines while keeping solid balls with center spin dots
                 var ringHits = 0
                 for (a in 0 until 8) {
                     val ang = a * (Math.PI * 2.0 / 8.0)
@@ -372,14 +391,14 @@ object ScreenAnalyzer {
         aimDir: Vec2?
     ): List<Vec2> {
         val r = bounds.ballRadius
-        val margin = r * 1.1f
+        val margin = r * 1.6f
         val xMin = (bounds.left + margin).toInt().coerceIn(2, w - 3)
         val xMax = (bounds.right - margin).toInt().coerceIn(2, w - 3)
         val yMin = (bounds.top + margin).toInt().coerceIn(2, h - 3)
         val yMax = (bounds.bottom - margin).toInt().coerceIn(2, h - 3)
 
-        val innerR = max(2, (r * 0.68f).roundToInt())
-        val outerR = max(innerR + 2, (r * 1.40f).roundToInt())
+        val innerR = max(2, (r * 0.72f).roundToInt())
+        val outerR = max(innerR + 2, (r * 1.45f).roundToInt())
         val stride = max(2, (r * 0.34f).roundToInt())
         val minSepSq = (r * 1.85f) * (r * 1.85f)
         val pocketExclSq = (r * 2.5f) * (r * 2.5f)
@@ -395,7 +414,6 @@ object ScreenAnalyzer {
                     val dyCue = cy - cueBall.y
                     if (dxCue * dxCue + dyCue * dyCue < minSepSq) continue
 
-                    // Exclude cue-stick corridor behind cue ball so cue inlays never trigger ghost rings
                     if (aimDir != null) {
                         val backProj = dxCue * (-aimDir.x) + dyCue * (-aimDir.y)
                         val perpDist = abs(dxCue * (-aimDir.y) + dyCue * aimDir.x)
@@ -418,6 +436,8 @@ object ScreenAnalyzer {
                 if (isFeltOrWatermark(centerC, fR, fG, fB)) continue
 
                 var innerNonFelt = 0
+                var vividOrBlack = 0
+                var solidWhite = 0
                 var innerTotal = 0
                 for (dy in -innerR..innerR) {
                     val py = cy + dy
@@ -427,13 +447,21 @@ object ScreenAnalyzer {
                         if (px !in 0 until w) continue
                         if (dx * dx + dy * dy <= innerR * innerR) {
                             innerTotal++
-                            if (!isFeltOrWatermark(pixels[py * w + px], fR, fG, fB)) innerNonFelt++
+                            val col = pixels[py * w + px]
+                            if (!isFeltOrWatermark(col, fR, fG, fB)) innerNonFelt++
+                            if (isVividOrBlackBallPixel(col, fR, fG, fB)) vividOrBlack++
+                            if (isCueWhite(col)) solidWhite++
                         }
                     }
                 }
                 if (innerTotal == 0) continue
                 val fillRatio = innerNonFelt.toFloat() / innerTotal
-                if (fillRatio < 0.55f) continue
+                if (fillRatio < 0.56f) continue
+
+                // Reject hollow ghost rings (they have very little vivid color and aren't solid white balls)
+                val vividFrac = vividOrBlack.toFloat() / innerTotal
+                val whiteFrac = solidWhite.toFloat() / innerTotal
+                if (vividFrac < 0.28f && whiteFrac < 0.45f) continue
 
                 var outerNonFelt = 0
                 var outerTotal = 0
@@ -443,13 +471,17 @@ object ScreenAnalyzer {
                     val py = (cy + sin(ang) * outerR).roundToInt()
                     if (px in 0 until w && py in 0 until h) {
                         outerTotal++
-                        if (!isFeltOrWatermark(pixels[py * w + px], fR, fG, fB)) outerNonFelt++
+                        val cOut = pixels[py * w + px]
+                        // Allow white ghost-ring & target-stub pixels touching target object balls
+                        if (!isFeltOrWatermark(cOut, fR, fG, fB) && !isAimLineWhite(cOut, fR, fG, fB)) {
+                            outerNonFelt++
+                        }
                     }
                 }
                 val outerRatio = if (outerTotal > 0) outerNonFelt.toFloat() / outerTotal else 0f
-                if (outerRatio > 0.45f) continue
+                if (outerRatio > 0.55f) continue
 
-                candidates.add(Candidate(cx.toFloat(), cy.toFloat(), fillRatio - outerRatio * 0.6f))
+                candidates.add(Candidate(cx.toFloat(), cy.toFloat(), fillRatio + vividFrac * 0.5f - outerRatio * 0.4f))
             }
         }
 
@@ -468,6 +500,78 @@ object ScreenAnalyzer {
             }
         }
         return results
+    }
+
+    /**
+     * Refines [roughDir] by computing the distance-weighted lateral centroid of the thin
+     * white aiming line pixels along the corridor before hitting a vivid object ball.
+     */
+    private fun refineAimLineCentroid(
+        pixels: IntArray,
+        w: Int,
+        h: Int,
+        bounds: TableBounds,
+        cueBall: Vec2,
+        roughDir: Vec2,
+        fR: Int,
+        fG: Int,
+        fB: Int
+    ): Vec2 {
+        val r = bounds.ballRadius
+        val pxPerp = -roughDir.y
+        val pyPerp = roughDir.x
+        var sumWx = 0f
+        var sumWy = 0f
+        var sumW = 0f
+        var d = r * 2.0f
+        val maxD = min(bounds.width, bounds.height) * 0.72f
+        var consecutiveBall = 0
+
+        while (d <= maxD) {
+            val ix = cueBall.x + roughDir.x * d
+            val iy = cueBall.y + roughDir.y * d
+            val cxInt = ix.roundToInt()
+            val cyInt = iy.roundToInt()
+            if (cxInt < bounds.left || cxInt > bounds.right || cyInt < bounds.top || cyInt > bounds.bottom) break
+            if (cxInt !in 0 until w || cyInt !in 0 until h) break
+
+            if (isVividOrBlackBallPixel(pixels[cyInt * w + cxInt], fR, fG, fB)) {
+                consecutiveBall++
+                if (consecutiveBall >= 2) break
+            } else {
+                consecutiveBall = 0
+            }
+
+            var latW = 0f
+            var latX = 0f
+            var latY = 0f
+            for (off in -3..3) {
+                val sx = (ix + pxPerp * off).roundToInt()
+                val sy = (iy + pyPerp * off).roundToInt()
+                if (sx in 0 until w && sy in 0 until h && isAimLineWhite(pixels[sy * w + sx], fR, fG, fB)) {
+                    latX += sx
+                    latY += sy
+                    latW += 1f
+                }
+            }
+            if (latW > 0f && latW <= 4f) {
+                val ptX = latX / latW
+                val ptY = latY / latW
+                sumWx += (ptX - cueBall.x) * d
+                sumWy += (ptY - cueBall.y) * d
+                sumW += d
+            }
+            d += 1.8f
+        }
+
+        if (sumW <= 0f) return roughDir
+        val len = sqrt(sumWx * sumWx + sumWy * sumWy)
+        return if (len > 1f) {
+            val fitted = Vec2(sumWx / len, sumWy / len)
+            if (fitted.dot(roughDir) > 0.985f) fitted else roughDir
+        } else {
+            roughDir
+        }
     }
 
     private fun detectAimDirectionWithScore(

@@ -330,4 +330,148 @@ class ScreenAnalyzerTest {
             det.objectBalls.none { ob -> (ob - cueCenter).dot(dir * -1f) > 8f }
         )
     }
+
+    @org.junit.Test
+    fun rejectsHollowGhostCircleAndWatermarksHitsRealTargetBall() {
+        val w = 640
+        val h = 288
+        val bg = 0xFF1A1F2B.toInt()
+        val rail = 0xFF7A1C16.toInt()
+        val felt = 0xFF3896BA.toInt()
+        val watermarkColor = 0xFF70C1D6.toInt()
+        val shadowColor = 0xFF125578.toInt()
+        val pocketColor = 0xFF0A0A0D.toInt()
+        val pixels = IntArray(w * h) { bg }
+
+        fun setPx(x: Int, y: Int, c: Int) {
+            if (x in 0 until w && y in 0 until h) pixels[y * w + x] = c
+        }
+
+        fun fillRect(x0: Int, y0: Int, x1: Int, y1: Int, c: Int) {
+            for (y in y0..y1) for (x in x0..x1) setPx(x, y, c)
+        }
+
+        fun fillDisk(cx: Float, cy: Float, r: Float, c: Int) {
+            val r2 = r * r
+            for (y in (cy - r - 1f).toInt()..(cy + r + 1f).toInt()) {
+                for (x in (cx - r - 1f).toInt()..(cx + r + 1f).toInt()) {
+                    val dx = x - cx
+                    val dy = y - cy
+                    if (dx * dx + dy * dy <= r2) setPx(x, y, c)
+                }
+            }
+        }
+
+        fun paintLine(origin: Vec2, dir: Vec2, tMin: Float, tMax: Float, halfW: Float, outlineW: Float, core: Int, rim: Int) {
+            val x0 = kotlin.math.min(origin.x + dir.x * tMin, origin.x + dir.x * tMax).toInt() - 4
+            val x1 = kotlin.math.max(origin.x + dir.x * tMin, origin.x + dir.x * tMax).toInt() + 4
+            val y0 = kotlin.math.min(origin.y + dir.y * tMin, origin.y + dir.y * tMax).toInt() - 4
+            val y1 = kotlin.math.max(origin.y + dir.y * tMin, origin.y + dir.y * tMax).toInt() + 4
+            for (y in y0..y1) {
+                for (x in x0..x1) {
+                    val rx = x - origin.x
+                    val ry = y - origin.y
+                    val along = rx * dir.x + ry * dir.y
+                    if (along < tMin || along > tMax) continue
+                    val perp = kotlin.math.abs(-rx * dir.y + ry * dir.x)
+                    if (perp <= halfW) setPx(x, y, core)
+                    else if (perp <= outlineW) setPx(x, y, rim)
+                }
+            }
+        }
+
+        fillRect(106, 50, 533, 283, rail)
+        fillRect(120, 63, 519, 270, felt)
+
+        // Pockets
+        listOf(
+            Vec2(120f, 63f), Vec2(320f, 59f), Vec2(519f, 63f),
+            Vec2(120f, 270f), Vec2(320f, 274f), Vec2(519f, 270f)
+        ).forEach { p -> fillDisk(p.x, p.y, 9.5f, pocketColor) }
+
+        // Watermark "8" circles & ring on right half of felt
+        val watermarkPos = Vec2(365f, 165f)
+        for (y in 130..200) {
+            for (x in 330..400) {
+                val d = kotlin.math.hypot(x - watermarkPos.x, y - watermarkPos.y)
+                if (d in 26f..31f) setPx(x, y, watermarkColor)
+            }
+        }
+        fillDisk(watermarkPos.x, watermarkPos.y, 6.5f, watermarkColor)
+
+        // Dark rail shadows along top (y=71) and bottom (y=259)
+        val topShadowPos = Vec2(280f, 71f)
+        val bottomShadowPos = Vec2(410f, 259f)
+        fillRect(170, 70, 460, 72, shadowColor)
+        fillRect(170, 258, 460, 260, shadowColor)
+        fillDisk(topShadowPos.x, topShadowPos.y, 5.8f, shadowColor)
+        fillDisk(bottomShadowPos.x, bottomShadowPos.y, 5.8f, shadowColor)
+
+        val cueCenter = Vec2(239f, 116f)
+        val ghostCenter = Vec2(249f, 214f)
+        val targetPos = Vec2(255f, 226f)
+        val aimDir = (ghostCenter - cueCenter).normalized()
+        val stubDir = (targetPos - ghostCenter).normalized()
+
+        // Cue stick behind cue ball + white aiming ray up to ghost reticle + target stub past orange ball
+        paintLine(cueCenter, aimDir * -1f, 10f, 95f, 1.8f, 2.5f, 0xFF8C5A2B.toInt(), 0xFF28180E.toInt())
+        paintLine(cueCenter, aimDir * -1f, 10f, 15f, 1.8f, 2.5f, 0xFFE4C05A.toInt(), 0xFF28180E.toInt())
+        paintLine(cueCenter, aimDir, 6.2f, 93f, 1.15f, 1.9f, 0xFFFFFFFF.toInt(), 0xFF182430.toInt())
+        paintLine(targetPos, stubDir, 5.5f, 18.5f, 1.1f, 1.85f, 0xFFFFFFFF.toInt(), 0xFF141A22.toInt())
+
+        // Cue ball (warm white + rim + red spin dot)
+        fillDisk(cueCenter.x, cueCenter.y, 6.2f, 0xFF282828.toInt())
+        fillDisk(cueCenter.x, cueCenter.y, 5.5f, 0xFFF8F6EE.toInt())
+        fillDisk(240.5f, 117.5f, 1.2f, 0xFFC82828.toInt())
+
+        // Hollow white+black ghost circle at (249, 214)
+        fillDisk(ghostCenter.x, ghostCenter.y, 6.2f, 0xFF141A22.toInt())
+        fillDisk(ghostCenter.x, ghostCenter.y, 5.3f, 0xFFFFFFFF.toInt())
+        fillDisk(ghostCenter.x, ghostCenter.y, 3.8f, felt)
+
+        // Real orange 5-ball at (255, 226)
+        fillDisk(targetPos.x, targetPos.y, 6.2f, 0xFF301B0D.toInt())
+        fillDisk(targetPos.x, targetPos.y, 5.6f, 0xFFEB6B14.toInt())
+        fillDisk(targetPos.x, targetPos.y, 2.1f, 0xFFFAFAFA.toInt())
+
+        val det = ScreenAnalyzer.analyzeFrame(pixels, w, h)
+        assertNotNull(det)
+        assertNotNull("Cue ball should be detected near (239, 116)", det!!.cueBall)
+        assertTrue("Cue ball expected near (239, 116), got ${det.cueBall}", det.cueBall!!.distanceTo(cueCenter) <= 3.0f)
+        assertNotNull("Aim direction should point down toward ghost/5-ball", det.aimDir)
+        assertTrue("Expected forward alignment > 0.985, got ${det.aimDir!!.dot(aimDir)}", det.aimDir!!.dot(aimDir) > 0.985f)
+        assertTrue(
+            "Watermark circles must NOT be in objectBalls: ${det.objectBalls}",
+            det.objectBalls.none { it.distanceTo(watermarkPos) < 12f }
+        )
+        assertTrue(
+            "Dark rail shadows must NOT be in objectBalls: ${det.objectBalls}",
+            det.objectBalls.none { it.distanceTo(topShadowPos) < 10f || it.distanceTo(bottomShadowPos) < 10f }
+        )
+        assertTrue(
+            "Hollow ghost circle must NOT be detected as an object ball: ${det.objectBalls}",
+            det.objectBalls.none { it.distanceTo(ghostCenter) < 8f }
+        )
+        assertTrue(
+            "Real orange 5-ball at (255, 226) MUST be detected: ${det.objectBalls}",
+            det.objectBalls.any { it.distanceTo(targetPos) <= 3.5f }
+        )
+
+        val aim = com.freeaim.master.geometry.PoolGeometry.computeAim(
+            det.cueBall!!,
+            det.aimDir!!,
+            det.objectBalls,
+            det.bounds,
+            com.freeaim.master.geometry.AimConfig(maxBounces = 3)
+        )
+        assertNotNull("Primary ray must hit the orange 5-ball", aim.hitBallIndex)
+        val hitBall = det.objectBalls[aim.hitBallIndex!!]
+        assertTrue("Hit ball must be the orange 5-ball (255, 226), got $hitBall", hitBall.distanceTo(targetPos) <= 3.5f)
+        assertTrue(
+            "Object ball ray must continue past impact toward bottom cushion, segs=${aim.objectBallSegments}",
+            aim.objectBallSegments.isNotEmpty() && aim.objectBallSegments.first().start.distanceTo(hitBall) <= 2f
+        )
+        val totalObjLen = aim.objectBallSegments.sumOf { it.start.distanceTo(it.end).toDouble() }
+        assertTrue("Expected object-ball continuation ray > 35px, got $totalObjLen", totalObjLen > 35.0)
+    }
 }
