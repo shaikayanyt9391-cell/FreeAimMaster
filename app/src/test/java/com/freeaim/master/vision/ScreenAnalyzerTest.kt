@@ -181,4 +181,74 @@ class ScreenAnalyzerTest {
             det.objectBalls.any { it.distanceTo(objCenter) <= 3.5f }
         )
     }
+
+    @Test
+    fun detectsCueStickOnlyAtDownscaled320x180WithGreenHudNoise() {
+        val w = 320
+        val h = 180
+        val bg = 0xFF181A20.toInt()
+        val greenFelt = 0xFF15803D.toInt()
+        val white = 0xFFFFFFFF.toInt()
+        val stickWood = 0xFFC28E5C.toInt()
+        val yellowBall = 0xFFFACC15.toInt()
+
+        val pixels = IntArray(w * h) { bg }
+
+        // Top HUD green XP/status bars (must NOT stretch table bounds upward)
+        for (y in 4..12) {
+            for (x in 60..140) pixels[y * w + x] = greenFelt
+        }
+
+        // Real table felt [36..284] x [28..154] (248x126 -> r ~ 3.59)
+        val tLeft = 36
+        val tRight = 284
+        val tTop = 28
+        val tBottom = 154
+        for (y in tTop..tBottom) {
+            for (x in tLeft..tRight) pixels[y * w + x] = greenFelt
+        }
+
+        fun drawDisk(cx: Int, cy: Int, r: Int, color: Int) {
+            for (dy in -r..r) {
+                for (dx in -r..r) {
+                    if (dx * dx + dy * dy <= r * r) {
+                        val px = cx + dx
+                        val py = cy + dy
+                        if (px in 0 until w && py in 0 until h) {
+                            pixels[py * w + px] = color
+                        }
+                    }
+                }
+            }
+        }
+
+        val cueCenter = Vec2(130f, 95f)
+        val objCenter = Vec2(215f, 75f)
+        val dir = (objCenter - cueCenter).normalized()
+
+        // Short 2-ball-length white stub (simulating beginner/short cue) + long cue stick shaft
+        for (i in 10..26) {
+            val d = i * 0.5f
+            val px = (cueCenter.x + dir.x * d).roundToInt()
+            val py = (cueCenter.y + dir.y * d).roundToInt()
+            pixels[py * w + px] = white
+        }
+        for (i in 16..110) {
+            val d = i * 0.5f
+            val px = (cueCenter.x - dir.x * d).roundToInt()
+            val py = (cueCenter.y - dir.y * d).roundToInt()
+            pixels[py * w + px] = stickWood
+        }
+
+        drawDisk(cueCenter.x.toInt(), cueCenter.y.toInt(), 4, white)
+        drawDisk(objCenter.x.toInt(), objCenter.y.toInt(), 4, yellowBall)
+
+        val det = ScreenAnalyzer.analyzeFrame(pixels, w, h)
+        assertNotNull(det)
+        assertTrue("Top bound should stay near 28 despite HUD bar, got ${det!!.bounds.top}", det.bounds.top >= 24f)
+        assertNotNull("Cue ball should be detected at 320x180", det.cueBall)
+        assertTrue("Cue ball should match (130, 95), got ${det.cueBall}", det.cueBall!!.distanceTo(cueCenter) <= 3.5f)
+        assertNotNull("Cue stick shaft + short stub should detect aim direction", det.aimDir)
+        assertEquals(1.0f, det.aimDir!!.dot(dir), 0.02f)
+    }
 }

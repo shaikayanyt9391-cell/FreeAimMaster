@@ -64,7 +64,6 @@ class FloatingOverlayService : Service() {
     private var autoExtend = true
     private var isCollapsed = false
 
-    // Screen capture (MediaProjection) for live 8-Ball Pool auto-detection
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -73,9 +72,11 @@ class FloatingOverlayService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val isProcessingFrame = AtomicBoolean(false)
     private var lastAnalyzedMs = 0L
-    private var capW = 480
-    private var capH = 270
-    private var pixelBuffer = IntArray(480 * 270)
+
+    private var capW = 320
+    private var capH = 180
+    private var pixelBuffer = IntArray(320 * 180)
+    private var rowBytes = ByteArray(320 * 4 * 2)
     private var syncControlsCallback: (() -> Unit)? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -155,8 +156,8 @@ class FloatingOverlayService : Service() {
 
         createOrResizeVirtualDisplay()
 
-        // Switch overlay into non-blocking Auto-Detect pass-through mode automatically
         aimView.isAutoDetecting = true
+        aimView.isCalibrating = false
         setOverlayLocked(true)
         syncControlsCallback?.invoke()
     }
@@ -170,10 +171,10 @@ class FloatingOverlayService : Service() {
         windowManager.defaultDisplay.getRealMetrics(metrics)
         val screenW = metrics.widthPixels.coerceAtLeast(320)
         val screenH = metrics.heightPixels.coerceAtLeast(320)
-        val maxDim = 480f
+        val maxDim = 320f
         val scale = maxDim / max(screenW, screenH)
         capW = (screenW * scale).roundToInt().coerceAtLeast(160)
-        capH = (screenH * scale).roundToInt().coerceAtLeast(160)
+        capH = (screenH * scale).roundToInt().coerceAtLeast(120)
         pixelBuffer = IntArray(capW * capH)
 
         virtualDisplay?.release()
@@ -183,7 +184,7 @@ class FloatingOverlayService : Service() {
         imageReader = reader
         reader.setOnImageAvailableListener({ rdr ->
             val now = System.currentTimeMillis()
-            if (now - lastAnalyzedMs < 90L || !isProcessingFrame.compareAndSet(false, true)) {
+            if (now - lastAnalyzedMs < 150L || !isProcessingFrame.compareAndSet(false, true)) {
                 rdr.acquireLatestImage()?.close()
                 return@setOnImageAvailableListener
             }
@@ -203,17 +204,26 @@ class FloatingOverlayService : Service() {
                 if (pixelBuffer.size < imgW * imgH) {
                     pixelBuffer = IntArray(imgW * imgH)
                 }
+                if (rowBytes.size < rowStride) {
+                    rowBytes = ByteArray(rowStride)
+                }
 
+                // Fast bulk row copy (1 JNI call per row instead of per pixel)
+                val rowWidthBytes = imgW * pixelStride
                 for (y in 0 until imgH) {
-                    val rowStart = y * rowStride
+                    buffer.position(y * rowStride)
+                    val toRead = minOf(rowStride, buffer.remaining())
+                    if (toRead < rowWidthBytes) break
+                    buffer.get(rowBytes, 0, toRead)
                     val dstOffset = y * imgW
+                    var srcIdx = 0
                     for (x in 0 until imgW) {
-                        val idx = rowStart + x * pixelStride
-                        val r = buffer.get(idx).toInt() and 0xFF
-                        val g = buffer.get(idx + 1).toInt() and 0xFF
-                        val b = buffer.get(idx + 2).toInt() and 0xFF
-                        val a = buffer.get(idx + 3).toInt() and 0xFF
+                        val r = rowBytes[srcIdx].toInt() and 0xFF
+                        val g = rowBytes[srcIdx + 1].toInt() and 0xFF
+                        val b = rowBytes[srcIdx + 2].toInt() and 0xFF
+                        val a = rowBytes[srcIdx + 3].toInt() and 0xFF
                         pixelBuffer[dstOffset + x] = (a shl 24) or (r shl 16) or (g shl 8) or b
+                        srcIdx += pixelStride
                     }
                 }
 
@@ -221,15 +231,15 @@ class FloatingOverlayService : Service() {
                 val viewH = aimView.height.coerceAtLeast(1)
                 val sx = viewW.toFloat() / imgW
                 val sy = viewH.toFloat() / imgH
+                val scaleAvg = (sx + sy) * 0.5f
 
-                val manualHint = if (aimView.useManualBoundsInAuto) {
+                val manualHint = if (aimView.hasSavedOrManualBounds()) {
                     val b = aimView.getCurrentBounds()
-                    TableBounds(b.left / sx, b.top / sy, b.right / sx, b.bottom / sy, b.ballRadius / ((sx + sy) * 0.5f))
+                    TableBounds(b.left / sx, b.top / sy, b.right / sx, b.bottom / sy, b.ballRadius / scaleAvg)
                 } else null
 
                 val detection = ScreenAnalyzer.analyzeFrame(pixelBuffer, imgW, imgH, manualHint)
                 if (detection != null) {
-                    val scaleAvg = (sx + sy) * 0.5f
                     val scaledBounds = TableBounds(
                         left = detection.bounds.left * sx,
                         top = detection.bounds.top * sy,
@@ -243,7 +253,13 @@ class FloatingOverlayService : Service() {
 
                     mainHandler.post {
                         if (::aimView.isInitialized && aimView.isAutoDetecting) {
-                            aimView.updateFromScreenDetection(scaledBounds, scaledCue, scaledObjects, scaledDir)
+                            aimView.updateFromScreenDetection(
+                                bounds = scaledBounds,
+                                cue = scaledCue,
+                                objects = scaledObjects,
+                                dir = scaledDir,
+                                confidence = detection.confidence
+                            )
                         }
                     }
                 }
@@ -279,7 +295,9 @@ class FloatingOverlayService : Service() {
 
         if (::aimView.isInitialized) {
             aimView.isAutoDetecting = false
-            setOverlayLocked(false)
+            if (!aimView.isCalibrating) {
+                setOverlayLocked(true)
+            }
         }
         syncControlsCallback?.invoke()
     }
@@ -306,15 +324,25 @@ class FloatingOverlayService : Service() {
 
         aimView = OverlayAimView(this).apply {
             aimConfig = AimConfig(autoExtend, threeLines, maxBounces)
+            isLocked = true // Touch pass-through ON by default so game touches always work
         }
         aimParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
-        )
+        ).apply {
+            // Must stay <= 0.80f on Android 12+ so touches pass cleanly to apps underneath
+            alpha = 0.75f
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         windowManager.addView(aimView, aimParams)
 
         controlView = LayoutInflater.from(this).inflate(R.layout.overlay_controls, null)
@@ -347,7 +375,7 @@ class FloatingOverlayService : Service() {
 
         fun syncButtons() {
             btnAuto.text = if (aimView.isAutoDetecting) "Auto: ON" else "Auto: OFF"
-            btnLock.text = if (aimView.isLocked) "Unlock" else "Lock (Pass)"
+            btnLock.text = if (aimView.isLocked) "Edit: OFF" else "Edit: ON"
             btnCalibrate.text = if (aimView.isCalibrating) "Frame: ON" else "Frame: OFF"
             btn3Line.text = if (threeLines) "3-Line: ON" else "3-Line: OFF"
             btnBounce.text = "Bounce: $maxBounces"
@@ -403,17 +431,20 @@ class FloatingOverlayService : Service() {
         }
 
         btnLock.setOnClickListener {
-            setOverlayLocked(!aimView.isLocked)
+            val nextLocked = !aimView.isLocked
+            if (nextLocked) {
+                aimView.isCalibrating = false
+            }
+            setOverlayLocked(nextLocked)
             syncButtons()
         }
 
         btnCalibrate.setOnClickListener {
             val next = !aimView.isCalibrating
             aimView.isCalibrating = next
-            aimView.useManualBoundsInAuto = next || aimView.useManualBoundsInAuto
-            if (next && aimView.isLocked) {
-                setOverlayLocked(false)
-            }
+            aimView.useManualBoundsInAuto = next || aimView.hasSavedOrManualBounds()
+            // Unlock touch ONLY while calibrating corners, re-lock immediately when done
+            setOverlayLocked(!next)
             syncButtons()
         }
 
@@ -430,8 +461,8 @@ class FloatingOverlayService : Service() {
         }
 
         btnReset.setOnClickListener {
-            aimView.useManualBoundsInAuto = false
-            aimView.resetHandles()
+            aimView.clearSavedBoundsAndReset()
+            syncButtons()
         }
 
         btnClose.setOnClickListener {
@@ -459,7 +490,7 @@ class FloatingOverlayService : Service() {
             PendingIntent.FLAG_IMMUTABLE
         )
         val text = if (autoDetect) {
-            "Auto-Detect active: tracking pool table & aim line."
+            "Auto-Detect active: tracking cue ball & stick."
         } else {
             getString(R.string.overlay_notification_text)
         }

@@ -48,7 +48,7 @@
             android:backgroundTint="#2A2E38"
             android:paddingHorizontal="8dp"
             android:paddingVertical="2dp"
-            android:text="Lock (Pass)"
+            android:text="Edit: OFF"
             android:textColor="#F8FAFC"
             android:textSize="11sp" />
 

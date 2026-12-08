@@ -23,7 +23,7 @@ class OverlayAimView(context: Context) : View(context) {
             invalidate()
         }
 
-    var isLocked = false
+    var isLocked = true
         set(value) {
             field = value
             invalidate()
@@ -42,6 +42,7 @@ class OverlayAimView(context: Context) : View(context) {
         }
 
     var useManualBoundsInAuto = false
+    private var hasSavedBounds = false
 
     var useObjectBall = true
         set(value) {
@@ -59,9 +60,11 @@ class OverlayAimView(context: Context) : View(context) {
     private var aimHandle = Vec2(620f, 410f)
     private var objectBallPos = Vec2(650f, 400f)
 
-    // Live auto-detected state (when MediaProjection is active)
+    // Live auto-detected state with temporal stability filtering
     private var detectedBounds: TableBounds? = null
     private var detectedCue: Vec2? = null
+    private var pendingCue: Vec2? = null
+    private var pendingCueStreak = 0
     private var detectedObjects: List<Vec2> = emptyList()
     private var detectedDir: Vec2? = null
     private var lastValidDetectionMs = 0L
@@ -75,7 +78,7 @@ class OverlayAimView(context: Context) : View(context) {
     private var lastH = 0
 
     private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(170, 46, 204, 113)
+        color = Color.argb(180, 46, 204, 113)
         style = Paint.Style.STROKE
         strokeWidth = 3f
         pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
@@ -120,14 +123,14 @@ class OverlayAimView(context: Context) : View(context) {
     private fun loadCalibrationOrDefault(w: Int, h: Int) {
         val suffix = orientationSuffix(w, h)
         val prefs = context.getSharedPreferences("freeaim_overlay", Context.MODE_PRIVATE)
-        if (prefs.contains("left_$suffix")) {
+        hasSavedBounds = prefs.contains("left_$suffix")
+        if (hasSavedBounds) {
             tableLeft = prefs.getFloat("left_$suffix", w * 0.12f).coerceIn(20f, w - 120f)
             tableTop = prefs.getFloat("top_$suffix", h * 0.20f).coerceIn(20f, h - 120f)
             tableRight = prefs.getFloat("right_$suffix", w * 0.88f).coerceIn(tableLeft + 100f, w - 20f)
             tableBottom = prefs.getFloat("bottom_$suffix", h * 0.80f).coerceIn(tableTop + 100f, h - 20f)
         } else {
             if (w > h) {
-                // Typical landscape 8 Ball Pool layout
                 tableLeft = w * 0.11f
                 tableRight = w * 0.89f
                 tableTop = h * 0.14f
@@ -144,6 +147,8 @@ class OverlayAimView(context: Context) : View(context) {
 
     private fun saveCalibration() {
         val suffix = orientationSuffix(width, height)
+        hasSavedBounds = true
+        useManualBoundsInAuto = true
         context.getSharedPreferences("freeaim_overlay", Context.MODE_PRIVATE).edit()
             .putFloat("left_$suffix", tableLeft)
             .putFloat("top_$suffix", tableTop)
@@ -152,17 +157,34 @@ class OverlayAimView(context: Context) : View(context) {
             .apply()
     }
 
+    fun hasSavedOrManualBounds(): Boolean = useManualBoundsInAuto || hasSavedBounds
+
+    fun clearSavedBoundsAndReset() {
+        val suffix = orientationSuffix(width.coerceAtLeast(1), height.coerceAtLeast(1))
+        context.getSharedPreferences("freeaim_overlay", Context.MODE_PRIVATE).edit()
+            .remove("left_$suffix")
+            .remove("top_$suffix")
+            .remove("right_$suffix")
+            .remove("bottom_$suffix")
+            .apply()
+        hasSavedBounds = false
+        useManualBoundsInAuto = false
+        loadCalibrationOrDefault(width.coerceAtLeast(320), height.coerceAtLeast(240))
+    }
+
     fun getCurrentBounds(): TableBounds = TableBounds(tableLeft, tableTop, tableRight, tableBottom, ballRadius)
 
     fun resetHandles() {
         val cx = (tableLeft + tableRight) * 0.5f
         val cy = (tableTop + tableBottom) * 0.5f
-        ballRadius = ((tableBottom - tableTop) * 0.036f).coerceIn(10f, 24f)
+        ballRadius = ((tableBottom - tableTop) * 0.0285f).coerceIn(10f, 22f)
         cuePos = Vec2(tableLeft + (tableRight - tableLeft) * 0.28f, cy)
         objectBallPos = Vec2(cx + (tableRight - tableLeft) * 0.16f, cy - (tableBottom - tableTop) * 0.12f)
         aimHandle = objectBallPos
         detectedBounds = null
         detectedCue = null
+        pendingCue = null
+        pendingCueStreak = 0
         detectedObjects = emptyList()
         detectedDir = null
         invalidate()
@@ -172,42 +194,89 @@ class OverlayAimView(context: Context) : View(context) {
         bounds: TableBounds,
         cue: Vec2?,
         objects: List<Vec2>,
-        dir: Vec2?
+        dir: Vec2?,
+        confidence: Float
     ) {
-        if (!useManualBoundsInAuto) {
-            detectedBounds = bounds
+        var changed = false
+
+        if (!hasSavedOrManualBounds()) {
+            val prevB = detectedBounds
+            detectedBounds = if (prevB != null && abs(prevB.left - bounds.left) < 40f && abs(prevB.top - bounds.top) < 40f) {
+                TableBounds(
+                    left = prevB.left * 0.7f + bounds.left * 0.3f,
+                    top = prevB.top * 0.7f + bounds.top * 0.3f,
+                    right = prevB.right * 0.7f + bounds.right * 0.3f,
+                    bottom = prevB.bottom * 0.7f + bounds.bottom * 0.3f,
+                    ballRadius = prevB.ballRadius * 0.7f + bounds.ballRadius * 0.3f
+                )
+            } else {
+                bounds
+            }
         } else {
             detectedBounds = getCurrentBounds()
         }
 
         if (cue != null) {
-            detectedCue = detectedCue?.let { prev ->
-                if (prev.distanceTo(cue) < bounds.ballRadius * 0.4f) {
-                    Vec2(prev.x * 0.55f + cue.x * 0.45f, prev.y * 0.55f + cue.y * 0.45f)
-                } else cue
-            } ?: cue
+            val cur = detectedCue
+            if (cur == null || cur.distanceTo(cue) < bounds.ballRadius * 2.5f) {
+                val smoothed = cur?.let {
+                    if (it.distanceTo(cue) > 1.2f) {
+                        changed = true
+                        Vec2(it.x * 0.55f + cue.x * 0.45f, it.y * 0.55f + cue.y * 0.45f)
+                    } else it
+                } ?: run {
+                    changed = true
+                    cue
+                }
+                detectedCue = smoothed
+                pendingCue = null
+                pendingCueStreak = 0
+            } else {
+                // Require 2 consecutive consistent detections before jumping far
+                val pend = pendingCue
+                if (pend != null && pend.distanceTo(cue) < bounds.ballRadius * 2.0f) {
+                    pendingCueStreak++
+                    if (pendingCueStreak >= 2) {
+                        detectedCue = cue
+                        pendingCue = null
+                        pendingCueStreak = 0
+                        changed = true
+                    }
+                } else {
+                    pendingCue = cue
+                    pendingCueStreak = 1
+                }
+            }
         }
 
         if (objects.isNotEmpty()) {
             detectedObjects = objects
         }
 
-        if (dir != null) {
+        if (dir != null && confidence >= 0.5f) {
             val prevDir = detectedDir
-            detectedDir = if (prevDir != null && abs(prevDir.dot(dir)) > 0.998f) {
-                Vec2(prevDir.x * 0.5f + dir.x * 0.5f, prevDir.y * 0.5f + dir.y * 0.5f).normalized()
+            val nextDir = if (prevDir != null && prevDir.dot(dir) > 0.994f) {
+                Vec2(prevDir.x * 0.55f + dir.x * 0.45f, prevDir.y * 0.55f + dir.y * 0.45f).normalized()
             } else {
                 dir
             }
+            if (prevDir == null || prevDir.dot(nextDir) < 0.99996f) {
+                changed = true
+            }
+            detectedDir = nextDir
             lastValidDetectionMs = System.currentTimeMillis()
+        } else if (System.currentTimeMillis() - lastValidDetectionMs > 750L && detectedDir != null) {
+            detectedDir = null
+            changed = true
         }
-        invalidate()
+
+        if (changed) invalidate()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (isLocked) return false
         val pt = Vec2(event.x, event.y)
-        val hitRadius = 56f
+        val hitRadius = 60f
 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -239,12 +308,12 @@ class OverlayAimView(context: Context) : View(context) {
                     DragTarget.TOP_LEFT -> {
                         tableLeft = pt.x.coerceIn(20f, tableRight - 140f)
                         tableTop = pt.y.coerceIn(20f, tableBottom - 100f)
-                        ballRadius = ((tableBottom - tableTop) * 0.036f).coerceIn(10f, 24f)
+                        ballRadius = ((tableBottom - tableTop) * 0.0285f).coerceIn(10f, 22f)
                     }
                     DragTarget.BOTTOM_RIGHT -> {
                         tableRight = pt.x.coerceIn(tableLeft + 140f, width - 20f)
                         tableBottom = pt.y.coerceIn(tableTop + 100f, height - 20f)
-                        ballRadius = ((tableBottom - tableTop) * 0.036f).coerceIn(10f, 24f)
+                        ballRadius = ((tableBottom - tableTop) * 0.0285f).coerceIn(10f, 22f)
                     }
                     DragTarget.NONE -> return false
                 }
@@ -266,7 +335,7 @@ class OverlayAimView(context: Context) : View(context) {
         super.onDraw(canvas)
 
         if (isAutoDetecting) {
-            val activeBounds = if (useManualBoundsInAuto) getCurrentBounds() else (detectedBounds ?: getCurrentBounds())
+            val activeBounds = if (hasSavedOrManualBounds()) getCurrentBounds() else (detectedBounds ?: getCurrentBounds())
             if (isCalibrating) {
                 frameRect.set(tableLeft, tableTop, tableRight, tableBottom)
                 canvas.drawRect(frameRect, framePaint)
@@ -276,7 +345,6 @@ class OverlayAimView(context: Context) : View(context) {
                 canvas.drawCircle(tableRight, tableBottom, 20f, handleFillPaint)
                 canvas.drawCircle(tableRight, tableBottom, 20f, handleRingPaint)
             } else {
-                // Draw faint cyan corner brackets around auto-detected table
                 val len = 24f
                 val l = activeBounds.left
                 val t = activeBounds.top
@@ -295,7 +363,7 @@ class OverlayAimView(context: Context) : View(context) {
             val cue = detectedCue
             val dir = detectedDir
             val ageMs = System.currentTimeMillis() - lastValidDetectionMs
-            if (cue != null && dir != null && ageMs < 1500L) {
+            if (cue != null && dir != null && ageMs < 900L) {
                 val result = PoolGeometry.computeAim(
                     cuePos = cue,
                     aimDirRaw = dir,
