@@ -47,7 +47,7 @@ class PoolGeometryTest {
     @Test
     fun cushionBounceReflectsAngleForKickShots() {
         val cue = Vec2(200f, 200f)
-        val aimDir = Vec2(1f, -1f).normalized() // Hits top cushion and bounces down-right
+        val aimDir = Vec2(0.3f, -1f).normalized() // Hits top cushion away from pockets and bounces 3 segments
 
         val result = PoolGeometry.computeAim(
             cuePos = cue,
