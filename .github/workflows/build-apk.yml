@@ -34,6 +34,8 @@ jobs:
       - name: Publish failure details to summary
         if: failure()
         run: |
+          MSG=$(grep -E "FAILED|AssertionError|error:|Exception" gradle_test.log | tail -n 20 | tr '\n' ' ')
+          echo "::error::$MSG"
           echo "### Build / Test Failure Output" >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
           tail -n 100 gradle_test.log >> "$GITHUB_STEP_SUMMARY" || true
