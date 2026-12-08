@@ -136,15 +136,17 @@ object PoolGeometry {
         val deflectionSegments = mutableListOf<RaySegment>()
         var objectPocketIndex: Int? = null
 
-        if (config.showThreeLines && ghostBall != null && hitIndex != null) {
-            val targetBallPos = objectBalls[hitIndex]
-            val impactDir = (targetBallPos - ghostBall).normalized()
+        val contactPoint = ghostBall
+        val targetIdx = hitIndex
+        if (config.showThreeLines && contactPoint != null && targetIdx != null) {
+            val targetBallPos = objectBalls[targetIdx]
+            val impactDir = (targetBallPos - contactPoint).normalized()
 
             // 1. Object ball path (multi-bounce bank shots + pocket capture!)
             val bankBounces = if (config.autoExtend) effectiveBounces else 0
             var objOrigin = targetBallPos
             var objDir = impactDir
-            val otherBalls = objectBalls.filterIndexed { idx, _ -> idx != hitIndex }
+            val otherBalls = objectBalls.filterIndexed { idx, _ -> idx != targetIdx }
 
             for (b in 0..bankBounces) {
                 val secondaryBallHit = findNearestBallHit(objOrigin, objDir, otherBalls, bounds.ballRadius * 2f)
@@ -186,7 +188,7 @@ object PoolGeometry {
 
             val cutAlignment = abs(incomingDir.dot(impactDir))
             if (cutAlignment < 0.995f) {
-                var defOrigin = ghostBall
+                var defOrigin: Vec2 = contactPoint
                 var defDir = tangentDir
                 val cueBounces = if (config.autoExtend) min(effectiveBounces, 2) else 0
 
