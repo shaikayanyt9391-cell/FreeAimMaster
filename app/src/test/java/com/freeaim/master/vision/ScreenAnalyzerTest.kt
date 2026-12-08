@@ -251,4 +251,83 @@ class ScreenAnalyzerTest {
         assertNotNull("Cue stick shaft + short stub should detect aim direction", det.aimDir)
         assertEquals(1.0f, det.aimDir!!.dot(dir), 0.02f)
     }
+
+    @Test
+    fun rejectsGoldRingCueStickFlipAndExcludesStickFromObjectBalls() {
+        val w = 640
+        val h = 288
+        val bg = 0xFF141820.toInt()
+        val blueFelt = 0xFF3896BA.toInt() // Real 8BP blue felt (56, 150, 186)
+        val ivoryCue = 0xFFFFF5C7.toInt() // Warm ivory white cue ball
+        val spinDot = 0xFF56564C.toInt()  // Center spin dot
+        val whiteLine = 0xFFF2F2F2.toInt()
+        val goldStick = 0xFFD99B26.toInt()
+        val goldWhiteInlay = 0xFFFFEA8A.toInt() // Warm gold-white inlay on cue stick
+        val brownBall = 0xFF7C2D12.toInt()
+
+        val pixels = IntArray(w * h) { bg }
+        val tLeft = 120
+        val tRight = 519
+        val tTop = 63
+        val tBottom = 270
+        for (y in tTop..tBottom) {
+            for (x in tLeft..tRight) pixels[y * w + x] = blueFelt
+        }
+
+        fun drawDisk(cx: Int, cy: Int, r: Int, color: Int) {
+            for (dy in -r..r) {
+                for (dx in -r..r) {
+                    if (dx * dx + dy * dy <= r * r) {
+                        val px = cx + dx
+                        val py = cy + dy
+                        if (px in 0 until w && py in 0 until h) {
+                            pixels[py * w + px] = color
+                        }
+                    }
+                }
+            }
+        }
+
+        val cueCenter = Vec2(281f, 204f)
+        val objCenter = Vec2(227f, 184f)
+        val dir = (objCenter - cueCenter).normalized() // Aiming up-left (~197 deg)
+
+        // Forward aiming line toward brown ball
+        for (i in 12..90) {
+            val d = i * 0.5f
+            val px = (cueCenter.x + dir.x * d).roundToInt()
+            val py = (cueCenter.y + dir.y * d).roundToInt()
+            pixels[py * w + px] = whiteLine
+        }
+
+        // Ornate gold-and-ivory cue stick extending behind cue ball (-dir)
+        for (i in 20..220) {
+            val d = i * 0.5f
+            val px = (cueCenter.x - dir.x * d).roundToInt()
+            val py = (cueCenter.y - dir.y * d).roundToInt()
+            val col = if (i % 10 < 4) goldWhiteInlay else goldStick
+            for (oy in -2..2) {
+                for (ox in -2..2) {
+                    val x = px + ox
+                    val y = py + oy
+                    if (x in 0 until w && y in 0 until h) pixels[y * w + x] = col
+                }
+            }
+        }
+
+        drawDisk(cueCenter.x.toInt(), cueCenter.y.toInt(), 6, ivoryCue)
+        drawDisk(cueCenter.x.toInt(), cueCenter.y.toInt(), 2, spinDot)
+        drawDisk(objCenter.x.toInt(), objCenter.y.toInt(), 6, brownBall)
+
+        val det = ScreenAnalyzer.analyzeFrame(pixels, w, h)
+        assertNotNull(det)
+        assertNotNull("Warm cue ball with spin dot should be detected", det!!.cueBall)
+        assertTrue("Cue ball should match (281, 204), got ${det.cueBall}", det.cueBall!!.distanceTo(cueCenter) <= 3.5f)
+        assertNotNull("Aim direction should point up-left toward brown ball, not flip down stick", det.aimDir)
+        assertTrue("Expected forward alignment > 0.99, got ${det.aimDir!!.dot(dir)}", det.aimDir!!.dot(dir) > 0.99f)
+        assertTrue(
+            "Cue stick inlays must NOT be detected as object balls, got ${det.objectBalls}",
+            det.objectBalls.none { ob -> (ob - cueCenter).dot(dir * -1f) > 8f }
+        )
+    }
 }

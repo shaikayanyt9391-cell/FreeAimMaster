@@ -123,12 +123,12 @@ class OverlayAimView(context: Context) : View(context) {
     private fun loadCalibrationOrDefault(w: Int, h: Int) {
         val suffix = orientationSuffix(w, h)
         val prefs = context.getSharedPreferences("freeaim_overlay", Context.MODE_PRIVATE)
-        hasSavedBounds = prefs.contains("left_$suffix")
+        hasSavedBounds = prefs.contains("left_v2_$suffix")
         if (hasSavedBounds) {
-            tableLeft = prefs.getFloat("left_$suffix", w * 0.12f).coerceIn(20f, w - 120f)
-            tableTop = prefs.getFloat("top_$suffix", h * 0.20f).coerceIn(20f, h - 120f)
-            tableRight = prefs.getFloat("right_$suffix", w * 0.88f).coerceIn(tableLeft + 100f, w - 20f)
-            tableBottom = prefs.getFloat("bottom_$suffix", h * 0.80f).coerceIn(tableTop + 100f, h - 20f)
+            tableLeft = prefs.getFloat("left_v2_$suffix", w * 0.12f).coerceIn(20f, w - 120f)
+            tableTop = prefs.getFloat("top_v2_$suffix", h * 0.20f).coerceIn(20f, h - 120f)
+            tableRight = prefs.getFloat("right_v2_$suffix", w * 0.88f).coerceIn(tableLeft + 100f, w - 20f)
+            tableBottom = prefs.getFloat("bottom_v2_$suffix", h * 0.80f).coerceIn(tableTop + 100f, h - 20f)
         } else {
             if (w > h) {
                 tableLeft = w * 0.11f
@@ -150,10 +150,10 @@ class OverlayAimView(context: Context) : View(context) {
         hasSavedBounds = true
         useManualBoundsInAuto = true
         context.getSharedPreferences("freeaim_overlay", Context.MODE_PRIVATE).edit()
-            .putFloat("left_$suffix", tableLeft)
-            .putFloat("top_$suffix", tableTop)
-            .putFloat("right_$suffix", tableRight)
-            .putFloat("bottom_$suffix", tableBottom)
+            .putFloat("left_v2_$suffix", tableLeft)
+            .putFloat("top_v2_$suffix", tableTop)
+            .putFloat("right_v2_$suffix", tableRight)
+            .putFloat("bottom_v2_$suffix", tableBottom)
             .apply()
     }
 
@@ -162,10 +162,10 @@ class OverlayAimView(context: Context) : View(context) {
     fun clearSavedBoundsAndReset() {
         val suffix = orientationSuffix(width.coerceAtLeast(1), height.coerceAtLeast(1))
         context.getSharedPreferences("freeaim_overlay", Context.MODE_PRIVATE).edit()
-            .remove("left_$suffix")
-            .remove("top_$suffix")
-            .remove("right_$suffix")
-            .remove("bottom_$suffix")
+            .remove("left_v2_$suffix")
+            .remove("top_v2_$suffix")
+            .remove("right_v2_$suffix")
+            .remove("bottom_v2_$suffix")
             .apply()
         hasSavedBounds = false
         useManualBoundsInAuto = false

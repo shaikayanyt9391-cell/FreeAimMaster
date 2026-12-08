@@ -73,10 +73,10 @@ class FloatingOverlayService : Service() {
     private val isProcessingFrame = AtomicBoolean(false)
     private var lastAnalyzedMs = 0L
 
-    private var capW = 320
-    private var capH = 180
-    private var pixelBuffer = IntArray(320 * 180)
-    private var rowBytes = ByteArray(320 * 4 * 2)
+    private var capW = 640
+    private var capH = 288
+    private var pixelBuffer = IntArray(640 * 360)
+    private var rowBytes = ByteArray(640 * 4 * 2)
     private var syncControlsCallback: (() -> Unit)? = null
 
     private val projectionCallback = object : MediaProjection.Callback() {
@@ -171,10 +171,10 @@ class FloatingOverlayService : Service() {
         windowManager.defaultDisplay.getRealMetrics(metrics)
         val screenW = metrics.widthPixels.coerceAtLeast(320)
         val screenH = metrics.heightPixels.coerceAtLeast(320)
-        val maxDim = 320f
+        val maxDim = 640f
         val scale = maxDim / max(screenW, screenH)
-        capW = (screenW * scale).roundToInt().coerceAtLeast(160)
-        capH = (screenH * scale).roundToInt().coerceAtLeast(120)
+        capW = (screenW * scale).roundToInt().coerceAtLeast(240)
+        capH = (screenH * scale).roundToInt().coerceAtLeast(180)
         pixelBuffer = IntArray(capW * capH)
 
         virtualDisplay?.release()
@@ -184,7 +184,7 @@ class FloatingOverlayService : Service() {
         imageReader = reader
         reader.setOnImageAvailableListener({ rdr ->
             val now = System.currentTimeMillis()
-            if (now - lastAnalyzedMs < 150L || !isProcessingFrame.compareAndSet(false, true)) {
+            if (now - lastAnalyzedMs < 135L || !isProcessingFrame.compareAndSet(false, true)) {
                 rdr.acquireLatestImage()?.close()
                 return@setOnImageAvailableListener
             }
@@ -195,12 +195,20 @@ class FloatingOverlayService : Service() {
                 return@setOnImageAvailableListener
             }
             try {
+                val viewW = aimView.width.coerceAtLeast(1)
+                val viewH = aimView.height.coerceAtLeast(1)
+                val imgW = image.width
+                val imgH = image.height
+                // Auto-recover if screen rotated without firing Service.onConfigurationChanged
+                if ((viewW > viewH) != (imgW > imgH)) {
+                    mainHandler.post { createOrResizeVirtualDisplay() }
+                    return@setOnImageAvailableListener
+                }
+
                 val plane = image.planes[0]
                 val buffer = plane.buffer
                 val pixelStride = plane.pixelStride
                 val rowStride = plane.rowStride
-                val imgW = image.width
-                val imgH = image.height
                 if (pixelBuffer.size < imgW * imgH) {
                     pixelBuffer = IntArray(imgW * imgH)
                 }
@@ -208,7 +216,6 @@ class FloatingOverlayService : Service() {
                     rowBytes = ByteArray(rowStride)
                 }
 
-                // Fast bulk row copy (1 JNI call per row instead of per pixel)
                 val rowWidthBytes = imgW * pixelStride
                 for (y in 0 until imgH) {
                     buffer.position(y * rowStride)
@@ -227,8 +234,6 @@ class FloatingOverlayService : Service() {
                     }
                 }
 
-                val viewW = aimView.width.coerceAtLeast(1)
-                val viewH = aimView.height.coerceAtLeast(1)
                 val sx = viewW.toFloat() / imgW
                 val sy = viewH.toFloat() / imgH
                 val scaleAvg = (sx + sy) * 0.5f
