@@ -115,7 +115,7 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, FloatingOverlayService::class.java).apply {
             putExtra("autoExtend", switchAutoExtend.isChecked)
             putExtra("threeLines", switchThreeLine.isChecked)
-            putExtra("maxBounces", if (switchBankKick.isChecked) 2 else 0)
+            putExtra("maxBounces", if (switchBankKick.isChecked) 3 else 0)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ContextCompat.startForegroundService(this, intent)

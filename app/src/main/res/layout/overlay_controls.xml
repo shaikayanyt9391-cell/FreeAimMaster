@@ -28,6 +28,19 @@
         android:paddingTop="4dp">
 
         <Button
+            android:id="@+id/btnOverlayAuto"
+            android:layout_width="match_parent"
+            android:layout_height="32dp"
+            android:layout_marginTop="2dp"
+            android:backgroundTint="#0E7490"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="2dp"
+            android:text="Auto: OFF"
+            android:textColor="#FFFFFF"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <Button
             android:id="@+id/btnOverlayLock"
             android:layout_width="match_parent"
             android:layout_height="32dp"

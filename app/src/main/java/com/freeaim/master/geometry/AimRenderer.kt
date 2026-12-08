@@ -80,9 +80,15 @@ object AimRenderer {
         canvas: Canvas,
         result: AimResult,
         bounds: TableBounds,
-        alpha: Int = 240
+        alpha: Int = 240,
+        avoidPureWhite: Boolean = false
     ) {
         val ballRadius = bounds.ballRadius
+        primaryPaint.color = if (avoidPureWhite) Color.parseColor("#22D3EE") else Color.WHITE
+        deflectionPaint.color = if (avoidPureWhite) Color.parseColor("#FACC15") else Color.WHITE
+        ghostCirclePaint.color = if (avoidPureWhite) Color.parseColor("#FACC15") else Color.WHITE
+        ghostFillPaint.color = if (avoidPureWhite) Color.argb(40, 250, 204, 21) else Color.argb(50, 255, 255, 255)
+
         primaryPaint.alpha = alpha
         kickBouncePaint.alpha = (alpha * 0.92f).toInt()
         objectBallLinePaint.alpha = alpha
