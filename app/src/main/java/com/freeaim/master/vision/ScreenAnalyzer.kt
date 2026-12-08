@@ -8,7 +8,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 data class ScreenDetectionResult(
     val bounds: TableBounds,
@@ -19,9 +18,11 @@ data class ScreenDetectionResult(
 )
 
 /**
- * Pure-Kotlin screen-pixel analyzer for pool table detection, cue ball & object ball
- * localization, and active white aiming-guideline direction extraction.
- * Operates on downscaled ARGB_8888 pixel arrays (~480px wide) in a few milliseconds.
+ * Pure-Kotlin screen-pixel analyzer tuned for real 8 Ball Pool tables:
+ * - Detects felt color & rectangular inner cushion bounds (ballRadius ~ 0.0285 * shortSide)
+ * - Detects white cue-ball candidates & resolves striped-ball ambiguity using aiming-ray + cue-stick support
+ * - Detects anti-aliased semi-transparent white aiming lines blended with any felt color
+ * - Detects up to 15 object balls inside the table
  */
 object ScreenAnalyzer {
 
@@ -40,33 +41,46 @@ object ScreenAnalyzer {
         val r = bounds.ballRadius
         if (r < 3f) return null
 
-        val cueBall = detectCueBall(pixels, w, h, bounds)
-        val objectBalls = detectObjectBalls(pixels, w, h, bounds, feltR, feltG, feltB, cueBall)
-        val aimDir = if (cueBall != null) {
-            detectAimDirection(pixels, w, h, bounds, cueBall, objectBalls)
-        } else {
-            null
+        val cueCandidates = detectCueBallCandidates(pixels, w, h, bounds)
+        var bestCue: Vec2? = cueCandidates.firstOrNull()
+        var bestDir: Vec2? = null
+        var bestAimScore = 0f
+
+        // Disambiguate cue ball vs striped balls using active white aiming line + back cue-stick support
+        for (cand in cueCandidates.take(3)) {
+            val res = detectAimDirectionWithScore(pixels, w, h, bounds, cand, emptyList(), feltR, feltG, feltB)
+            if (res != null && res.second > bestAimScore) {
+                bestAimScore = res.second
+                bestCue = cand
+                bestDir = res.first
+            }
+        }
+
+        val objectBalls = detectObjectBalls(pixels, w, h, bounds, feltR, feltG, feltB, bestCue)
+
+        // Re-refine aiming direction while excluding detected object ball disks
+        if (bestCue != null) {
+            val refined = detectAimDirectionWithScore(pixels, w, h, bounds, bestCue, objectBalls, feltR, feltG, feltB)
+            if (refined != null) {
+                bestDir = refined.first
+            }
         }
 
         val confidence = when {
-            cueBall != null && aimDir != null -> 1.0f
-            cueBall != null -> 0.6f
+            bestCue != null && bestDir != null -> 1.0f
+            bestCue != null -> 0.6f
             else -> 0.2f
         }
 
         return ScreenDetectionResult(
             bounds = bounds,
-            cueBall = cueBall,
+            cueBall = bestCue,
             objectBalls = objectBalls,
-            aimDir = aimDir,
+            aimDir = bestDir,
             confidence = confidence
         )
     }
 
-    /**
-     * Finds the dominant saturated/non-achromatic felt color in the central region using
-     * a quantized 16x16x16 color histogram.
-     */
     private fun detectFeltColor(pixels: IntArray, w: Int, h: Int): Triple<Int, Int, Int>? {
         val bins = IntArray(4096)
         val sumR = IntArray(4096)
@@ -78,17 +92,15 @@ object ScreenAnalyzer {
         val yStart = (h * 0.15f).toInt()
         val yEnd = (h * 0.85f).toInt()
 
-        var step = 2
-        for (y in yStart until yEnd step step) {
+        for (y in yStart until yEnd step 2) {
             val rowOffset = y * w
-            for (x in xStart until xEnd step step) {
+            for (x in xStart until xEnd step 2) {
                 val c = pixels[rowOffset + x]
                 val r = (c ushr 16) and 0xFF
                 val g = (c ushr 8) and 0xFF
                 val b = c and 0xFF
                 val maxC = max(r, max(g, b))
                 val minC = min(r, min(g, b))
-                // Skip very dark blacks and bright whites/grays
                 if (maxC < 35 || (minC > 195 && maxC - minC < 35)) continue
                 if (maxC - minC < 18) continue
 
@@ -121,13 +133,9 @@ object ScreenAnalyzer {
         val r = (c ushr 16) and 0xFF
         val g = (c ushr 8) and 0xFF
         val b = c and 0xFF
-        return abs(r - fR) + abs(g - fG) + abs(b - fB) < 78
+        return abs(r - fR) + abs(g - fG) + abs(b - fB) < 82
     }
 
-    /**
-     * Locates the rectangular bounding box of the dominant felt color by finding rows/cols
-     * with high felt coverage.
-     */
     private fun detectTableBounds(
         pixels: IntArray,
         w: Int,
@@ -153,8 +161,8 @@ object ScreenAnalyzer {
         val maxColCount = colFelt.maxOrNull() ?: return null
         if (maxRowCount < w * 0.12f || maxColCount < h * 0.10f) return null
 
-        val rowThresh = (maxRowCount * 0.45f).toInt()
-        val colThresh = (maxColCount * 0.45f).toInt()
+        val rowThresh = (maxRowCount * 0.48f).toInt()
+        val colThresh = (maxColCount * 0.48f).toInt()
 
         var top = -1
         var bottom = -1
@@ -179,8 +187,9 @@ object ScreenAnalyzer {
         val th = (bottom - top).toFloat()
         if (tw < w * 0.35f || th < h * 0.25f) return null
 
+        // Real 8 Ball Pool ball radius is ~2.85% of the table's short side
         val shortSide = min(tw, th)
-        val ballRadius = (shortSide * 0.036f).coerceIn(4f, 24f)
+        val ballRadius = (shortSide * 0.0285f).coerceIn(4f, 22f)
         return TableBounds(
             left = left.toFloat(),
             top = top.toFloat(),
@@ -196,19 +205,34 @@ object ScreenAnalyzer {
         val b = c and 0xFF
         val minC = min(r, min(g, b))
         val maxC = max(r, max(g, b))
-        return minC >= 205 && (maxC - minC) <= 32
+        return minC >= 195 && (maxC - minC) <= 42
     }
 
     /**
-     * Detects the solid-white cue ball disk while rejecting thin white aiming lines
-     * by comparing dense inner-disk whiteness against outer-ring whiteness.
+     * Detects both solid white pixels and GPU-blended semi-transparent white aiming-line
+     * pixels over colored felt, while rejecting our cyan/blue/gold/green overlay colors
+     * (whose RGB sums stay <= 483 < 510).
      */
-    private fun detectCueBall(
+    private fun isAimLineWhite(c: Int, fR: Int, fG: Int, fB: Int): Boolean {
+        val r = (c ushr 16) and 0xFF
+        val g = (c ushr 8) and 0xFF
+        val b = c and 0xFF
+        val sum = r + g + b
+        if (sum < 510) return false
+        val feltSum = fR + fG + fB
+        if (sum < feltSum + 75) return false
+
+        val distWhite = (255 - r) + (255 - g) + (255 - b)
+        val feltDistWhite = (255 - fR) + (255 - fG) + (255 - fB)
+        return distWhite < feltDistWhite * 0.68f || isPureWhite(c)
+    }
+
+    private fun detectCueBallCandidates(
         pixels: IntArray,
         w: Int,
         h: Int,
         bounds: TableBounds
-    ): Vec2? {
+    ): List<Vec2> {
         val r = bounds.ballRadius
         val xMin = (bounds.innerLeft + 2).toInt().coerceIn(2, w - 3)
         val xMax = (bounds.innerRight - 2).toInt().coerceIn(2, w - 3)
@@ -216,23 +240,23 @@ object ScreenAnalyzer {
         val yMax = (bounds.innerBottom - 2).toInt().coerceIn(2, h - 3)
 
         val innerR = max(2, (r * 0.72f).roundToInt())
-        val outerR = max(innerR + 2, (r * 1.35f).roundToInt())
+        val outerR = max(innerR + 2, (r * 1.38f).roundToInt())
+        val stride = max(2, (r * 0.30f).roundToInt())
+        val minSepSq = (r * 1.85f) * (r * 1.85f)
 
-        var bestScore = 0f
-        var bestX = -1f
-        var bestY = -1f
+        data class WhiteCand(val pos: Vec2, val score: Float)
+        val cands = mutableListOf<WhiteCand>()
 
-        val stride = max(2, (r * 0.28f).roundToInt())
         for (cy in yMin..yMax step stride) {
             for (cx in xMin..xMax step stride) {
                 if (!isPureWhite(pixels[cy * w + cx])) continue
 
                 var innerWhite = 0
                 var innerTotal = 0
-                for (dy in -innerR..innerR step 1) {
+                for (dy in -innerR..innerR) {
                     val py = cy + dy
                     if (py !in 0 until h) continue
-                    for (dx in -innerR..innerR step 1) {
+                    for (dx in -innerR..innerR) {
                         val px = cx + dx
                         if (px !in 0 until w) continue
                         if (dx * dx + dy * dy <= innerR * innerR) {
@@ -258,41 +282,49 @@ object ScreenAnalyzer {
                 }
 
                 val outerRatio = if (outerTotal > 0) outerWhite.toFloat() / outerTotal else 0f
-                val score = fillRatio - outerRatio * 0.65f
-                if (score > bestScore && outerRatio < 0.45f) {
-                    bestScore = score
-                    bestX = cx.toFloat()
-                    bestY = cy.toFloat()
+                if (outerRatio < 0.45f) {
+                    val score = fillRatio - outerRatio * 0.65f
+                    cands.add(WhiteCand(Vec2(cx.toFloat(), cy.toFloat()), score))
                 }
             }
         }
 
-        if (bestX < 0f) return null
+        cands.sortByDescending { it.score }
+        val refined = mutableListOf<Vec2>()
+        val refR = max(2, (r * 0.92f).roundToInt())
 
-        // Sub-grid 1px refinement around best candidate
-        var sumX = 0f
-        var sumY = 0f
-        var count = 0
-        val refR = max(2, (r * 0.9f).roundToInt())
-        for (dy in -refR..refR) {
-            val py = bestY.roundToInt() + dy
-            if (py !in 0 until h) continue
-            for (dx in -refR..refR) {
-                val px = bestX.roundToInt() + dx
-                if (px !in 0 until w) continue
-                if (dx * dx + dy * dy <= refR * refR && isPureWhite(pixels[py * w + px])) {
-                    sumX += px
-                    sumY += py
-                    count++
+        for (cand in cands) {
+            val overlaps = refined.any { existing ->
+                val dx = existing.x - cand.pos.x
+                val dy = existing.y - cand.pos.y
+                dx * dx + dy * dy < minSepSq
+            }
+            if (overlaps) continue
+
+            var sumX = 0f
+            var sumY = 0f
+            var count = 0
+            val bx = cand.pos.x.roundToInt()
+            val by = cand.pos.y.roundToInt()
+            for (dy in -refR..refR) {
+                val py = by + dy
+                if (py !in 0 until h) continue
+                for (dx in -refR..refR) {
+                    val px = bx + dx
+                    if (px !in 0 until w) continue
+                    if (dx * dx + dy * dy <= refR * refR && isPureWhite(pixels[py * w + px])) {
+                        sumX += px
+                        sumY += py
+                        count++
+                    }
                 }
             }
+            refined.add(if (count > 0) Vec2(sumX / count, sumY / count) else cand.pos)
+            if (refined.size >= 4) break
         }
-        return if (count > 0) Vec2(sumX / count, sumY / count) else Vec2(bestX, bestY)
+        return refined
     }
 
-    /**
-     * Detects object balls inside the table bounds as compact non-felt disks.
-     */
     private fun detectObjectBalls(
         pixels: IntArray,
         w: Int,
@@ -345,7 +377,7 @@ object ScreenAnalyzer {
                 }
                 if (innerTotal == 0) continue
                 val fillRatio = innerNonFelt.toFloat() / innerTotal
-                if (fillRatio < 0.60f) continue
+                if (fillRatio < 0.58f) continue
 
                 var outerNonFelt = 0
                 var outerTotal = 0
@@ -383,28 +415,31 @@ object ScreenAnalyzer {
     }
 
     /**
-     * Scans 360 degrees around [cueBall] (then refines to 0.25 degrees) for the pure-white
-     * aiming guideline drawn by the pool game, ignoring segments passing through object balls.
+     * Scores candidate aiming angles around [cueBall] by counting both forward aiming-line pixels
+     * (including anti-aliased lines blended with felt) and backward cue-stick pixels.
      */
-    private fun detectAimDirection(
+    private fun detectAimDirectionWithScore(
         pixels: IntArray,
         w: Int,
         h: Int,
         bounds: TableBounds,
         cueBall: Vec2,
-        objectBalls: List<Vec2>
-    ): Vec2? {
+        objectBalls: List<Vec2>,
+        fR: Int,
+        fG: Int,
+        fB: Int
+    ): Pair<Vec2, Float>? {
         val r = bounds.ballRadius
         val rStart = r * 1.45f
-        val rEnd = max(r * 7.5f, min(bounds.width, bounds.height) * 0.45f)
-        val stepDist = max(1.5f, r * 0.25f)
+        val rEnd = max(r * 9.0f, min(bounds.width, bounds.height) * 0.48f)
+        val stepDist = max(1.4f, r * 0.25f)
         val ballExcludeSq = (r * 1.25f) * (r * 1.25f)
 
         fun scoreAngleDeg(deg: Float): Float {
             val rad = Math.toRadians(deg.toDouble())
             val dx = cos(rad).toFloat()
             val dy = sin(rad).toFloat()
-            var hits = 0f
+            var forwardHits = 0f
             var d = rStart
             while (d <= rEnd) {
                 val px = (cueBall.x + dx * d).roundToInt()
@@ -412,7 +447,6 @@ object ScreenAnalyzer {
                 if (px < bounds.left || px > bounds.right || py < bounds.top || py > bounds.bottom) break
                 if (px !in 0 until w || py !in 0 until h) break
 
-                // Stop before counting pixels inside an object ball
                 var insideBall = false
                 for (ob in objectBalls) {
                     val ox = px - ob.x
@@ -424,36 +458,50 @@ object ScreenAnalyzer {
                 }
                 if (insideBall) break
 
-                // Check center pixel and 1px perpendicular neighbors to stay tolerant of sub-pixel lines
                 val c0 = pixels[py * w + px]
                 val c1 = if (py + 1 < h) pixels[(py + 1) * w + px] else 0
                 val c2 = if (px + 1 < w) pixels[py * w + (px + 1)] else 0
-                if (isPureWhite(c0) || isPureWhite(c1) || isPureWhite(c2)) {
-                    hits += 1f
+                if (isAimLineWhite(c0, fR, fG, fB) ||
+                    isAimLineWhite(c1, fR, fG, fB) ||
+                    isAimLineWhite(c2, fR, fG, fB)
+                ) {
+                    forwardHits += 1f
                 }
                 d += stepDist
             }
-            return hits
+
+            if (forwardHits < 4f) return forwardHits
+
+            // Bonus for cue stick extending backward opposite to the aim direction
+            var stickHits = 0f
+            var sd = r * 2.2f
+            val stickEnd = r * 7.5f
+            while (sd <= stickEnd) {
+                val bx = (cueBall.x - dx * sd).roundToInt()
+                val by = (cueBall.y - dy * sd).roundToInt()
+                if (bx !in 0 until w || by !in 0 until h) break
+                val c = pixels[by * w + bx]
+                if (!isFelt(c, fR, fG, fB) && !isPureWhite(c)) {
+                    stickHits += 0.25f
+                }
+                sd += stepDist
+            }
+            return forwardHits + stickHits
         }
 
         var bestDeg = 0f
         var bestScore = 0f
-        var secondScore = 0f
 
         for (degInt in 0 until 360 step 2) {
             val s = scoreAngleDeg(degInt.toFloat())
             if (s > bestScore) {
-                secondScore = bestScore
                 bestScore = s
                 bestDeg = degInt.toFloat()
-            } else if (s > secondScore) {
-                secondScore = s
             }
         }
 
         if (bestScore < 5f) return null
 
-        // Fine 0.25-degree refinement around bestDeg
         var refinedDeg = bestDeg
         var refinedScore = bestScore
         var delta = -2.0f
@@ -468,6 +516,6 @@ object ScreenAnalyzer {
         }
 
         val rad = Math.toRadians(refinedDeg.toDouble())
-        return Vec2(cos(rad).toFloat(), sin(rad).toFloat()).normalized()
+        return Pair(Vec2(cos(rad).toFloat(), sin(rad).toFloat()).normalized(), refinedScore)
     }
 }

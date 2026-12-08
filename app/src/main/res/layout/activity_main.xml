@@ -74,16 +74,28 @@
                 android:textStyle="bold" />
 
             <Button
-                android:id="@+id/btnPlayPractice"
+                android:id="@+id/btnPlay8BallPool"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
                 android:layout_marginTop="16dp"
                 android:backgroundTint="@color/accent_red"
-                android:text="@string/play_practice"
+                android:text="PLAY 8 BALL POOL (AUTO-ANALYZE)"
                 android:textColor="@color/text_primary"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold"
                 app:cornerRadius="26dp" />
+
+            <Button
+                android:id="@+id/btnPlayPractice"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="10dp"
+                android:text="@string/play_practice"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                app:cornerRadius="23dp" />
         </LinearLayout>
 
         <!-- Floating Overlay Switch -->

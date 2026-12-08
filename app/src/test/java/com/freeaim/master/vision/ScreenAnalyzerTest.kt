@@ -94,4 +94,91 @@ class ScreenAnalyzerTest {
         val alignment = det.aimDir!!.dot(dir)
         assertEquals(1.0f, alignment, 0.01f)
     }
+
+    @Test
+    fun detectsRealEightBallPoolBlendedAimLineAndCueOverDistractor() {
+        val w = 480
+        val h = 270
+        val bg = 0xFF181A20.toInt()
+        val tealFelt = 0xFF55D5B4.toInt() // Real Miniclip 8 Ball Pool teal felt
+        val blendedAim = 0xFFC5F2D3.toInt() // Real GPU-blended aiming line RGB (197, 242, 211)
+        val white = 0xFFFFFFFF.toInt()
+        val cueStick = 0xFF9E6B43.toInt()
+        val blueBall = 0xFF1D4ED8.toInt()
+
+        val pixels = IntArray(w * h) { bg }
+        val tLeft = 40
+        val tRight = 440
+        val tTop = 35
+        val tBottom = 235
+        for (y in tTop..tBottom) {
+            for (x in tLeft..tRight) {
+                pixels[y * w + x] = tealFelt
+            }
+        }
+
+        fun drawDisk(cx: Int, cy: Int, r: Int, color: Int) {
+            for (dy in -r..r) {
+                for (dx in -r..r) {
+                    if (dx * dx + dy * dy <= r * r) {
+                        val px = cx + dx
+                        val py = cy + dy
+                        if (px in 0 until w && py in 0 until h) {
+                            pixels[py * w + px] = color
+                        }
+                    }
+                }
+            }
+        }
+
+        val cueCenter = Vec2(160f, 130f)
+        val objCenter = Vec2(310f, 155f)
+        val distractorWhite = Vec2(360f, 90f)
+        val dir = (objCenter - cueCenter).normalized()
+
+        // Blended semi-transparent aiming line from r = 8..75
+        for (i in 16..150) {
+            val d = i * 0.5f
+            val px = (cueCenter.x + dir.x * d).roundToInt()
+            val py = (cueCenter.y + dir.y * d).roundToInt()
+            if (px in tLeft..tRight && py in tTop..tBottom) {
+                pixels[py * w + px] = blendedAim
+            }
+        }
+
+        // Wooden cue stick behind the cue ball (-dir)
+        for (i in 24..90) {
+            val d = i * 0.5f
+            val px = (cueCenter.x - dir.x * d).roundToInt()
+            val py = (cueCenter.y - dir.y * d).roundToInt()
+            for (oy in -1..1) {
+                for (ox in -1..1) {
+                    val x = px + ox
+                    val y = py + oy
+                    if (x in tLeft..tRight && y in tTop..tBottom) {
+                        pixels[y * w + x] = cueStick
+                    }
+                }
+            }
+        }
+
+        // Cue ball (radius ~6 on 200px tall table), distractor white circle, and object ball
+        drawDisk(cueCenter.x.toInt(), cueCenter.y.toInt(), 6, white)
+        drawDisk(distractorWhite.x.toInt(), distractorWhite.y.toInt(), 6, white)
+        drawDisk(objCenter.x.toInt(), objCenter.y.toInt(), 6, blueBall)
+
+        val det = ScreenAnalyzer.analyzeFrame(pixels, w, h)
+        assertNotNull(det)
+        assertNotNull("Cue ball should be resolved", det!!.cueBall)
+        assertTrue(
+            "Cue ball with aim line & cue stick should beat distractor white circle, got ${det.cueBall}",
+            det.cueBall!!.distanceTo(cueCenter) <= 3.5f
+        )
+        assertNotNull("Blended aim line should be detected", det.aimDir)
+        assertEquals(1.0f, det.aimDir!!.dot(dir), 0.015f)
+        assertTrue(
+            "Blue object ball should be detected",
+            det.objectBalls.any { it.distanceTo(objCenter) <= 3.5f }
+        )
+    }
 }
