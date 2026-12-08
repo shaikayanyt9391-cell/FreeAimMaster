@@ -355,25 +355,34 @@ object ScreenAnalyzer {
             }
             if (overlaps) continue
 
-            var sumX = 0f
-            var sumY = 0f
-            var count = 0
-            val bx = cand.pos.x.roundToInt()
-            val by = cand.pos.y.roundToInt()
-            for (dy in -refR..refR) {
-                val py = by + dy
-                if (py !in 0 until h) continue
-                for (dx in -refR..refR) {
-                    val px = bx + dx
-                    if (px !in 0 until w) continue
-                    if (dx * dx + dy * dy <= refR * refR && isCueWhite(pixels[py * w + px])) {
-                        sumX += px
-                        sumY += py
-                        count++
+            var curX = cand.pos.x
+            var curY = cand.pos.y
+            for (pass in 0..1) {
+                val refR = max(2, (r * if (pass == 0) 1.15f else 0.96f).roundToInt())
+                var sumX = 0f
+                var sumY = 0f
+                var count = 0
+                val bx = curX.roundToInt()
+                val by = curY.roundToInt()
+                for (dy in -refR..refR) {
+                    val py = by + dy
+                    if (py !in 0 until h) continue
+                    for (dx in -refR..refR) {
+                        val px = bx + dx
+                        if (px !in 0 until w) continue
+                        if (dx * dx + dy * dy <= refR * refR && isCueWhite(pixels[py * w + px])) {
+                            sumX += px
+                            sumY += py
+                            count++
+                        }
                     }
                 }
+                if (count > 0) {
+                    curX = sumX / count
+                    curY = sumY / count
+                }
             }
-            refined.add(if (count > 0) Vec2(sumX / count, sumY / count) else cand.pos)
+            refined.add(Vec2(curX, curY))
             if (refined.size >= 8) break
         }
         return refined
@@ -533,12 +542,11 @@ object ScreenAnalyzer {
         val r = bounds.ballRadius
         val pxPerp = -roughDir.y
         val pyPerp = roughDir.x
-        var sumWx = 0f
-        var sumWy = 0f
-        var sumW = 0f
+        val pts = mutableListOf<Vec2>()
         var d = r * 2.0f
         val maxD = min(bounds.width, bounds.height) * 0.72f
         var consecutiveBall = 0
+        var missStreak = 0
 
         while (d <= maxD) {
             val ix = cueBall.x + roughDir.x * d
@@ -547,13 +555,6 @@ object ScreenAnalyzer {
             val cyInt = iy.roundToInt()
             if (cxInt < bounds.left || cxInt > bounds.right || cyInt < bounds.top || cyInt > bounds.bottom) break
             if (cxInt !in 0 until w || cyInt !in 0 until h) break
-
-            if (isVividOrBlackBallPixel(pixels[cyInt * w + cxInt], fR, fG, fB)) {
-                consecutiveBall++
-                if (consecutiveBall >= 2) break
-            } else {
-                consecutiveBall = 0
-            }
 
             var latW = 0f
             var latX = 0f
@@ -567,21 +568,50 @@ object ScreenAnalyzer {
                     latW += 1f
                 }
             }
-            if (latW > 0f && latW <= 4f) {
-                val ptX = latX / latW
-                val ptY = latY / latW
-                sumWx += (ptX - cueBall.x) * d
-                sumWy += (ptY - cueBall.y) * d
-                sumW += d
+            if (latW > 4f) {
+                // Reached wide white ghost reticle or solid ball
+                break
+            }
+            if (latW > 0f) {
+                pts.add(Vec2(latX / latW, latY / latW))
+                missStreak = 0
+                consecutiveBall = 0
+            } else {
+                if (isVividOrBlackBallPixel(pixels[cyInt * w + cxInt], fR, fG, fB)) {
+                    consecutiveBall++
+                    if (consecutiveBall >= 2) break
+                } else {
+                    consecutiveBall = 0
+                }
+                if (pts.size >= 4) {
+                    missStreak++
+                    if (missStreak >= 3) break
+                }
             }
             d += 1.8f
         }
 
-        if (sumW <= 0f) return roughDir
-        val len = sqrt(sumWx * sumWx + sumWy * sumWy)
-        return if (len > 1f) {
-            val fitted = Vec2(sumWx / len, sumWy / len)
-            if (fitted.dot(roughDir) > 0.985f) fitted else roughDir
+        if (pts.size < 6) return roughDir
+        val half = pts.size / 2
+        var nearX = 0f
+        var nearY = 0f
+        for (i in 0 until half) {
+            nearX += pts[i].x
+            nearY += pts[i].y
+        }
+        var farX = 0f
+        var farY = 0f
+        for (i in half until pts.size) {
+            farX += pts[i].x
+            farY += pts[i].y
+        }
+        val farCount = pts.size - half
+        val vx = farX / farCount - nearX / half
+        val vy = farY / farCount - nearY / half
+        val len = sqrt(vx * vx + vy * vy)
+        return if (len > r * 2.0f) {
+            val fitted = Vec2(vx / len, vy / len)
+            if (fitted.dot(roughDir) > 0.996f) fitted else roughDir
         } else {
             roughDir
         }
