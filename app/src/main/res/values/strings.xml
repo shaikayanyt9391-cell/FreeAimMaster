@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FreeAim Master</string>
+    <string name="tagline">100% Free • No Ads • Open Source</string>
+    <string name="play_practice">PLAY PRACTICE TABLE</string>
+    <string name="floating_overlay_title">Floating Guideline Overlay</string>
+    <string name="floating_overlay_desc">Draw 1-line, 3-line &amp; bank/kick guidelines over any screen</string>
+    <string name="overlay_permission_needed">Overlay permission is required to display guidelines over other apps.</string>
+    <string name="overlay_notification_title">FreeAim Master Overlay Active</string>
+    <string name="overlay_notification_text">Tap the floating pill to adjust guidelines or lock touch pass-through.</string>
+</resources>
