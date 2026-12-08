@@ -398,6 +398,7 @@ object ScreenAnalyzer {
         val yMax = (bounds.bottom - margin).toInt().coerceIn(2, h - 3)
 
         val innerR = max(2, (r * 0.72f).roundToInt())
+        val ringR = max(1.5f, r * 0.62f)
         val outerR = max(innerR + 2, (r * 1.45f).roundToInt())
         val stride = max(2, (r * 0.34f).roundToInt())
         val minSepSq = (r * 1.85f) * (r * 1.85f)
@@ -434,6 +435,18 @@ object ScreenAnalyzer {
 
                 val centerC = pixels[cy * w + cx]
                 if (isFeltOrWatermark(centerC, fR, fG, fB)) continue
+
+                // Reject 1D guidelines, target stubs, and stick edges via 8-point ring symmetry
+                var ringHits = 0
+                for (a in 0 until 8) {
+                    val ang = a * (Math.PI * 2.0 / 8.0)
+                    val rx = (cx + cos(ang) * ringR).roundToInt()
+                    val ry = (cy + sin(ang) * ringR).roundToInt()
+                    if (rx in 0 until w && ry in 0 until h && !isFeltOrWatermark(pixels[ry * w + rx], fR, fG, fB)) {
+                        ringHits++
+                    }
+                }
+                if (ringHits < 6) continue
 
                 var innerNonFelt = 0
                 var vividOrBlack = 0
