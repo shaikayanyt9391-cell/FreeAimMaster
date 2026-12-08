@@ -27,7 +27,17 @@ jobs:
           gradle-version: '8.7'
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest
+        run: |
+          set -o pipefail
+          gradle testDebugUnitTest --stacktrace 2>&1 | tee gradle_test.log
+
+      - name: Publish failure details to summary
+        if: failure()
+        run: |
+          echo "### Build / Test Failure Output" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          tail -n 100 gradle_test.log >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build Debug APK
         run: gradle assembleDebug
